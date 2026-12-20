@@ -1,44 +1,34 @@
 # Ping Pong Latency
 
-A small Tauri desktop app for tracking ping latency against IP addresses and domain names.
+Track round-trip time and packet loss to a router, server or other network target. Choose the source and build instructions for your computer.
 
-## Current shape
+| Platform | Source branch | Build instructions |
+| --- | --- | --- |
+| **Windows** · Intel and AMD x64 PCs | [`main`](https://github.com/bfr0nz/PingPongLatency/tree/main) | [Windows setup](https://github.com/bfr0nz/PingPongLatency/blob/main/README.md#windows-setup) |
+| **macOS 14+** · Apple silicon (arm64) | [`macos-apple-silicon`](https://github.com/bfr0nz/PingPongLatency/tree/macos-apple-silicon) | [Mac setup](https://github.com/bfr0nz/PingPongLatency/blob/macos-apple-silicon/README.md#mac-setup) |
 
-- Windows-first Tauri app with a React/Vite frontend.
-- SQLite persistence in the app data directory.
-- Add IP addresses or hostnames.
-- Ping intervals: 1, 2, 5, or 10 seconds.
-- Graph windows: 1 minute, 5 minutes, 15 minutes, 1 hour, 6 hours, and 12 hours.
-- Tracks current latency, average latency, max latency, and packet loss.
-- Logs high latency and failed pings without showing desktop notifications.
+## Windows setup
 
-## Development setup
+The Windows x64 app uses Rust and Tauri with a React interface, WebView2 and a local SQLite database. The [Apple silicon app](https://github.com/bfr0nz/PingPongLatency/tree/macos-apple-silicon) has its own codebase and feature set. Use that branch for Mac development, including packaging.
 
-Install the normal Tauri prerequisites:
-
-- Node.js
-- Rust
-- Microsoft Visual Studio Build Tools with the Desktop development with C++ workload
-- WebView2 Runtime
-
-Then install dependencies and run the app:
+On a 64-bit Intel or AMD PC, install Git, Node.js 22, pnpm 11.7.0, stable Rust with the MSVC toolchain, Visual Studio Build Tools with **Desktop development with C++**, and the WebView2 Runtime. In PowerShell, run
 
 ```powershell
-pnpm install
+git clone --branch main --single-branch https://github.com/bfr0nz/PingPongLatency.git PingPongLatency-windows
+cd PingPongLatency-windows
+pnpm install --frozen-lockfile
 pnpm tauri:dev
 ```
 
-## Build
+To build locally, stop the development server and run
 
 ```powershell
 pnpm tauri:build
 ```
 
-## macOS later
+## Monitoring on Windows
 
-The app is structured so the UI, SQLite model, and command API are platform-neutral. The backend currently calls the system `ping` command and has Windows and Unix-style argument branches. For Apple Silicon universal binaries later, build from macOS with both targets installed:
-
-```bash
-rustup target add aarch64-apple-darwin x86_64-apple-darwin
-pnpm tauri:build -- --target universal-apple-darwin
-```
+- Add a hostname or IP address and an optional label. Try `127.0.0.1` for a local check.
+- Choose a 1, 2, 5 or 10 second interval per target.
+- View current, average and maximum latency and packet loss over 1, 5 or 15 minutes or 1, 6 or 12 hours.
+- High latency and failed probes are logged without desktop notifications. Removing a target deletes its saved samples.

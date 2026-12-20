@@ -60,4 +60,4 @@ The sample insert statement is reused. Graphs use cached minute and hour summari
 
 ## Tests
 
-Run `swift test -c release` for local coverage, including IPv4 and IPv6 loopback traces, local TCP and resolver checks, session recovery, archive retention and the legacy database upgrade. Run `CHECK_HTTPS=1 swift test -c release` to include a live HTTPS request to example.com. The snapshotCost test times 200 chart-data preparations on 43,200 synthetic readings. It excludes UI rendering. GitHub Actions also builds and archives the app.
+Run `swift test -c release` for local coverage, including IPv4 and IPv6 loopback traces, local TCP and resolver checks, session recovery, archive retention and the legacy database upgrade. Run `CHECK_HTTPS=1 swift test -c release` to include a live HTTPS request to example.com. The snapshotCost test times 200 chart-data preparations on 43,200 synthetic readings. It excludes UI rendering. [Scripts/macos-ci.yml.example](Scripts/macos-ci.yml.example) is an optional GitHub Actions template. Automatic Mac builds are not enabled.

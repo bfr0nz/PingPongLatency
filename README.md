@@ -1,12 +1,21 @@
 # Ping Pong Latency
 
-A native latency monitor for Apple silicon Macs running macOS 14 or later. Built with SwiftUI, Swift Charts, Darwin ICMP sockets and system SQLite. The package and release script target arm64 exclusively.
+Track round-trip time and packet loss to a router, server or other network target. Choose the source and build instructions for your computer.
 
-## Try it
+| Platform | Source branch | Build instructions |
+| --- | --- | --- |
+| **Windows** · Intel and AMD PCs | [`main`](https://github.com/bfr0nz/PingPongLatency/tree/main) | [Windows setup](https://github.com/bfr0nz/PingPongLatency/blob/main/README.md#windows-setup) |
+| **macOS 14+** · Apple silicon (arm64) | [`macos-apple-silicon`](https://github.com/bfr0nz/PingPongLatency/tree/macos-apple-silicon) | [Mac setup](https://github.com/bfr0nz/PingPongLatency/blob/macos-apple-silicon/README.md#mac-setup) |
 
-Build with a native Swift 6 toolchain and the macOS SDK. From the repository root, run
+## Mac setup
+
+This branch contains the native SwiftUI app for Apple silicon. It uses Swift Charts, Darwin ICMP sockets and system SQLite. The Mac version includes jitter, up to 90 days of history, session reports and on-demand diagnostics.
+
+Build with a native Swift 6 toolchain and the macOS SDK. To start from a fresh checkout, run
 
 ```sh
+git clone --branch macos-apple-silicon --single-branch https://github.com/bfr0nz/PingPongLatency.git PingPongLatency-mac
+cd PingPongLatency-mac
 swift test
 Scripts/build.sh
 open "dist/Ping Pong Latency.app"

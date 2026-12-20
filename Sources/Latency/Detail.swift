@@ -18,17 +18,26 @@ struct Detail: View {
     VStack(alignment: .leading, spacing: 22) {
       HStack {
         Text("Overview").font(.title2.bold())
+        SessionButton(host: host, model: model)
         Spacer()
         Picker("History", selection: $model.window) {
-          ForEach([1, 5, 15, 60, 360, 720], id: \.self) { minutes in
-            Text(minutes < 60 ? "\(minutes)m" : "\(minutes/60)h").tag(minutes)
+          ForEach([1, 5, 15, 60, 360, 720, 1440, 10080, 43200, 129600], id: \.self) { minutes in
+            Text(
+              minutes == 1440
+                ? "24 hours"
+                : minutes > 1440
+                  ? "\(minutes/1440) days" : minutes < 60 ? "\(minutes)m" : "\(minutes/60)h"
+            ).tag(minutes)
           }
-        }.labelsHidden().pickerStyle(.segmented).frame(width: 300)
+        }.pickerStyle(.menu).frame(width: 165)
       }
       HStack(spacing: 0) {
         metric(model.paused ? "Last" : "Current", latency(stats?.latest?.ms))
         metric("Average", latency(stats?.average))
         metric("Maximum", latency(stats?.maxMS))
+        metric("Jitter", latency(stats?.jitter)).help(
+          "Mean absolute change between consecutive successful round trips, excluding gaps over 15 seconds."
+        )
         metric("Packet loss", stats?.loss.map { String(format: "%.1f%%", $0) } ?? "—")
       }
       Divider()
@@ -45,14 +54,21 @@ struct Detail: View {
         if let sample = inspected ?? stats?.latest {
           Image(systemName: sample.ms == nil ? "exclamationmark.triangle.fill" : "circle.fill")
             .foregroundStyle(sample.ms == nil ? Color.orange : .teal)
-          Text(sample.date.formatted(date: .omitted, time: .standard))
+          Text(
+            sample.date.formatted(
+              date: model.window >= 1440 ? .abbreviated : .omitted, time: .standard))
           Text(sample.error ?? latency(sample.ms)).fontWeight(.medium)
         } else {
           Text(model.paused ? "Paused" : "Waiting for a reading…")
         }
         Spacer()
         if model.window > 5 {
-          Text("Peaks per \(Double(model.window*60)/480,specifier:"%.2g")s").foregroundStyle(
+          let width = Stats.bucketSeconds(model.window)
+          Text(
+            width >= 3600
+              ? "Peaks per \(Int(width/3600))h"
+              : width >= 60 ? "Peaks per \(Int(width/60)) min" : "Peaks per \(width.formatted())s"
+          ).foregroundStyle(
             .secondary)
         }
       }.monospacedDigit()
@@ -61,7 +77,7 @@ struct Detail: View {
   func metric(_ name: String, _ value: String) -> some View {
     VStack(alignment: .leading, spacing: 7) {
       Text(name).foregroundStyle(.secondary)
-      Text(value).font(.system(size: 24, weight: .semibold, design: .rounded)).monospacedDigit()
+      Text(value).font(.system(size: 21, weight: .semibold, design: .rounded)).monospacedDigit()
         .lineLimit(1).minimumScaleFactor(0.6)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
@@ -80,7 +96,7 @@ private struct Plot: View {
   }
   var readings: [Reading] {
     var group = 0
-    let gap = max(Double(interval), Double(window * 60) / 480) * 2.5
+    let gap = max(Double(interval), Stats.bucketSeconds(window)) * 2.5
     return points.enumerated().map { index, sample in
       if sample.ms == nil
         || (index > 0 && sample.date.timeIntervalSince(points[index - 1].date) > gap)
@@ -121,7 +137,9 @@ private struct Plot: View {
       AxisMarks(values: .automatic(desiredCount: 5)) {
         AxisGridLine()
         AxisValueLabel(
-          format: window == 1 ? .dateTime.hour().minute().second() : .dateTime.hour().minute())
+          format: window > 1440
+            ? .dateTime.month().day()
+            : window == 1 ? .dateTime.hour().minute().second() : .dateTime.hour().minute())
       }
     }
     .chartOverlay { proxy in

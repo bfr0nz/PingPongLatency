@@ -13,10 +13,47 @@ private final class Database {
     db = handle
     sqlite3_busy_timeout(db, 3000)
   }
-  deinit { sqlite3_close(db) }
+  private var sampleInsert: OpaquePointer?
+  deinit {
+    sqlite3_finalize(sampleInsert)
+    sqlite3_close(db)
+  }
+
+  // The only hot write path. Reuse the compiled statement and bind numbers directly.
+  func insert(_ sample: Sample, host: TargetHost, timestamp: String) throws {
+    if sampleInsert == nil {
+      let sql =
+        "INSERT INTO ping_results(host_id,target,checked_at,latency_ms,success,error) VALUES(?,?,?,?,?,?)"
+      guard sqlite3_prepare_v2(db, sql, -1, &sampleInsert, nil) == SQLITE_OK else { throw issue }
+    }
+    guard let statement = sampleInsert else { throw issue }
+    defer {
+      sqlite3_reset(statement)
+      sqlite3_clear_bindings(statement)
+    }
+    let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+    guard sqlite3_bind_int64(statement, 1, Int64(host.id)) == SQLITE_OK,
+      sqlite3_bind_text(statement, 2, host.target, -1, transient) == SQLITE_OK,
+      sqlite3_bind_text(statement, 3, timestamp, -1, transient) == SQLITE_OK,
+      sqlite3_bind_int(statement, 5, sample.ms == nil ? 0 : 1) == SQLITE_OK,
+      sqlite3_bind_text(statement, 6, sample.error, -1, transient) == SQLITE_OK
+    else { throw issue }
+    if let ms = sample.ms, sqlite3_bind_double(statement, 4, ms) != SQLITE_OK { throw issue }
+    guard sqlite3_step(statement) == SQLITE_DONE else { throw issue }
+  }
   var issue: Problem { Problem(String(cString: sqlite3_errmsg(db))) }
   func script(_ sql: String) throws {
     guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw issue }
+  }
+  func transaction(_ work: () throws -> Void) throws {
+    try script("BEGIN IMMEDIATE")
+    do {
+      try work()
+      try script("COMMIT")
+    } catch {
+      try? script("ROLLBACK")
+      throw error
+    }
   }
   func query(_ sql: String, _ args: [String?] = [], read: (OpaquePointer) -> Void = { _ in }) throws
   {
@@ -47,11 +84,25 @@ private func text(_ row: OpaquePointer, _ i: Int32) -> String? {
 package struct Dashboard: Sendable {
   package var stats: [Int: Stats] = [:]
   package var points: [Sample] = []
+  package var active = [Int: Recording]()
   package var now = Date()
   package init() {}
 }
 
+package struct Recording: Codable, Sendable, Identifiable {
+  package let id: UUID
+  package let host: Int
+  package let started: Date
+  package var ended: Date?
+  package var stats = Stats()
+}
+
 package actor Store {
+  private var active = [Int: Recording]()
+  private let encoder = JSONEncoder()
+  private func json<T: Encodable>(_ value: T) throws -> String {
+    String(decoding: try encoder.encode(value), as: UTF8.self)
+  }
   private let db: Database
   private var hosts = [TargetHost]()
   private var histories = [Int: History]()
@@ -68,7 +119,7 @@ package actor Store {
     db = connection
     var version: Int32 = 0
     try connection.query("PRAGMA user_version") { version = sqlite3_column_int($0, 0) }
-    guard version <= 1 else { throw Problem("History was created by a newer version.") }
+    guard version <= 2 else { throw Problem("History was created by a newer version.") }
     try connection.script(
       """
       PRAGMA foreign_keys=ON;
@@ -85,13 +136,18 @@ package actor Store {
           FOREIGN KEY(host_id) REFERENCES hosts(id) ON DELETE CASCADE);
       CREATE INDEX IF NOT EXISTS idx_ping_results_host_time ON ping_results(host_id,checked_at);
       CREATE INDEX IF NOT EXISTS idx_ping_results_time ON ping_results(checked_at);
-      PRAGMA user_version=1;
+      CREATE TABLE IF NOT EXISTS hours(host INTEGER REFERENCES hosts(id) ON DELETE CASCADE,
+        stamp INTEGER, stats TEXT NOT NULL, PRIMARY KEY(host,stamp)) WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS recordings(id TEXT PRIMARY KEY, host INTEGER REFERENCES hosts(id) ON DELETE CASCADE,
+        started REAL NOT NULL, report TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS recordings_host ON recordings(host,started);
+      PRAGMA user_version=2;
       COMMIT;
       """)
   }
 
   package func load() throws -> [TargetHost] {
-    try prune(Date())
+    pruneAt = .distantPast
     var loaded = [TargetHost]()
     try db.query(
       "SELECT id,target,label,interval_seconds FROM hosts WHERE enabled=1 ORDER BY target"
@@ -116,17 +172,93 @@ package actor Store {
         error: text(row, 4))
       cache[Int(sqlite3_column_int64(row, 0)), default: History()].append(sample)
     }
+    var invalid = false
+    let decoder = JSONDecoder()
+    try db.query("SELECT host,stamp,stats FROM hours ORDER BY host,stamp") { row in
+      guard let stats = try? decoder.decode(Stats.self, from: Data((text(row, 2) ?? "").utf8))
+      else {
+        invalid = true
+        return
+      }
+      cache[Int(sqlite3_column_int64(row, 0)), default: History()].archive.append(
+        (Date(timeIntervalSince1970: sqlite3_column_double(row, 1)), stats))
+    }
+    guard !invalid else { throw Problem("Could not read hourly history.") }
     histories = cache
     hosts = loaded
+    try prune(Date())
+    active.removeAll()
+    for host in hosts {
+      if let last = try reports(host.id, limit: 1).first, last.ended == nil {
+        active[host.id] = last
+      }
+    }
     return hosts
   }
 
   private func prune(_ now: Date) throws {
     guard now >= pruneAt else { return }
+    let hour = History.hour(now)
+    let cutoff = hour.addingTimeInterval(-43200)
+    let oldest = hour.addingTimeInterval(-90 * 86400)
+    // Publish the new cache only after the rollup and raw deletion commit together.
+    var updated = histories
+    try db.transaction {
+      for id in histories.keys {
+        for (stamp, stats) in updated[id]!.compact(before: cutoff) where stamp >= oldest {
+          try db.query(
+            "INSERT INTO hours VALUES(?,?,?)",
+            [String(id), String(Int(stamp.timeIntervalSince1970)), try json(stats)])
+        }
+        updated[id]!.archive.removeAll { $0.date < oldest }
+      }
+      try db.query("DELETE FROM hours WHERE stamp < ?", [String(Int(oldest.timeIntervalSince1970))])
+      try db.query(
+        "DELETE FROM ping_results WHERE checked_at < ?", [formatter.string(from: cutoff)])
+    }
+    histories = updated
+    pruneAt = hour.addingTimeInterval(3600)
+  }
+
+  package func reports(_ host: Int, limit: Int = -1) throws -> [Recording] {
+    var values = [Recording]()
+    var invalid = false
+    let decoder = JSONDecoder()
     try db.query(
-      "DELETE FROM ping_results WHERE checked_at < ?",
-      [formatter.string(from: now.addingTimeInterval(-46800))])
-    pruneAt = now.addingTimeInterval(300)
+      "SELECT report FROM recordings WHERE host=? ORDER BY started DESC LIMIT ?",
+      [String(host), String(limit)]
+    ) { row in
+      if let value = try? decoder.decode(Recording.self, from: Data((text(row, 0) ?? "").utf8)) {
+        values.append(value)
+      } else {
+        invalid = true
+      }
+    }
+    guard !invalid else { throw Problem("Could not read recorded session.") }
+    return values
+  }
+
+  private func save(_ report: Recording) throws {
+    try db.query(
+      "INSERT INTO recordings VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET report=excluded.report",
+      [
+        report.id.uuidString, String(report.host), String(report.started.timeIntervalSince1970),
+        try json(report),
+      ])
+  }
+
+  package func startSession(_ id: Int) throws {
+    guard active[id] == nil else { throw Problem("Already recording.") }
+    let session = Recording(id: UUID(), host: id, started: Date())
+    try save(session)
+    active[id] = session
+  }
+
+  package func endSession(_ id: Int) throws {
+    guard var session = active[id] else { throw Problem("No active recording.") }
+    session.ended = Date()
+    try save(session)
+    active[id] = nil
   }
 
   package func add(_ raw: String, label: String, interval: Int) throws -> TargetHost {
@@ -159,17 +291,25 @@ package actor Store {
     try db.query("DELETE FROM hosts WHERE id=?", [String(id)])
     hosts.removeAll { $0.id == id }
     histories[id] = nil
+    active[id] = nil
   }
 
   package func record(_ sample: Sample, for host: TargetHost) throws {
     guard hosts.contains(where: { $0.id == host.id }) else { return }
     try prune(sample.date)
-    try db.query(
-      "INSERT INTO ping_results(host_id,target,checked_at,latency_ms,success,error) VALUES(?,?,?,?,?,?)",
-      [
-        String(host.id), host.target, formatter.string(from: sample.date),
-        sample.ms.map { String($0) }, sample.ms == nil ? "0" : "1", sample.error,
-      ])
+    func insert() throws {
+      try db.insert(sample, host: host, timestamp: formatter.string(from: sample.date))
+    }
+    if var session = active[host.id], sample.date >= session.started {
+      session.stats.add(sample)
+      try db.transaction {
+        try insert()
+        try save(session)
+      }
+      active[host.id] = session
+    } else {
+      try insert()
+    }
     histories[host.id, default: History()].append(sample)
     if let ms = sample.ms {
       if ms >= 250 { logger.warning("High latency for \(host.target): \(ms) ms") }
@@ -180,6 +320,7 @@ package actor Store {
 
   package func snapshot(selected: Int?, window: Int) -> Dashboard {
     var result = Dashboard()
+    result.active = active
     for host in hosts {
       let (stats, points) = (histories[host.id] ?? History()).snapshot(
         now: result.now, window: window, plot: host.id == selected)

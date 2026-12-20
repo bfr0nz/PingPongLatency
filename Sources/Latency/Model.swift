@@ -1,8 +1,16 @@
 import Monitor
 import SwiftUI
 
+enum Page: String, CaseIterable {
+  case monitor = "Monitor"
+  case sessions = "Sessions"
+  case diagnostics = "Diagnostics"
+}
+
 @MainActor @Observable
 final class Model {
+  var page = Page.monitor { didSet { refresh() } }
+  var visible = true { didSet { refresh() } }
   var hosts = [TargetHost]()
   var selected: Int? { didSet { refresh() } }
   var window = 15 { didSet { refresh() } }
@@ -59,6 +67,16 @@ final class Model {
     } catch { self.error = error.localizedDescription }
   }
 
+  func sessions(_ id: Int) async throws -> [Recording] {
+    try await store?.reports(id) ?? []
+  }
+  func record(_ id: Int, start: Bool) async {
+    do {
+      if start { try await store?.startSession(id) } else { try await store?.endSession(id) }
+      refresh()
+    } catch { self.error = error.localizedDescription }
+  }
+
   private func restart() {
     jobs.values.forEach { $0.cancel() }
     jobs.removeAll()
@@ -91,12 +109,17 @@ final class Model {
   // Combine nearby completions. A selection change always wins over a queued update.
   private func refresh(coalesce: Bool = false) {
     guard let store else { return }
+    if !visible {
+      repaint?.cancel()
+      repaint = nil
+      return
+    }
     if coalesce && repaint != nil { return }
     repaint?.cancel()
     repaint = Task {
       if coalesce { try? await Task.sleep(for: .milliseconds(150)) }
       guard !Task.isCancelled else { return }
-      let next = await store.snapshot(selected: selected, window: window)
+      let next = await store.snapshot(selected: page == .monitor ? selected : nil, window: window)
       guard !Task.isCancelled else { return }
       data = next
       repaint = nil

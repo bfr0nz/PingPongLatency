@@ -10,6 +10,12 @@ struct LatencyApp: App {
         .frame(minWidth: 840, minHeight: 535)
         .task { await model.start() }
         .onReceive(
+          NotificationCenter.default.publisher(
+            for: NSApplication.didChangeOcclusionStateNotification)
+        ) { _ in
+          model.visible = NSApp.occlusionState.contains(.visible)
+        }
+        .onReceive(
           NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.willSleepNotification)
         ) { _ in model.asleep = true }
         .onReceive(
@@ -48,7 +54,13 @@ struct MainView: View {
                 model.paused || latest == nil
                   ? Color.secondary : latest?.ms == nil ? .orange : .green)
               VStack(alignment: .leading, spacing: 4) {
-                Text(host.name).fontWeight(.medium).lineLimit(1)
+                HStack {
+                  Text(host.name).fontWeight(.medium).lineLimit(1)
+                  if model.data.active[host.id] != nil {
+                    Image(systemName: "record.circle.fill").foregroundStyle(.red).help(
+                      "Recording session")
+                  }
+                }
                 HStack {
                   Text(
                     latest == nil ? "Waiting" : latest?.ms == nil ? "No reply" : latency(latest?.ms)
@@ -72,27 +84,38 @@ struct MainView: View {
         .keyboardShortcut("n").disabled(!model.ready)
       }
     } detail: {
-      Group {
-        if let host = model.current {
-          Detail(host: host, model: model)
-        } else if !model.ready && model.error == nil {
-          ProgressView("Opening history…")
-        } else if !model.ready {
-          ContentUnavailableView(
-            "Couldn’t open history", systemImage: "externaldrive.badge.exclamationmark",
-            description: Text(model.error ?? ""))
-        } else {
-          ContentUnavailableView {
-            Label("Ping Pong Latency", systemImage: "waveform.path.ecg.rectangle")
-          } description: {
-            Text(
-              model.hosts.isEmpty
-                ? "Track round-trip time and packet loss for a Mac, router or server."
-                : "Select a target in the sidebar.")
-          } actions: {
-            Button("Add Target…", action: add).buttonStyle(.borderedProminent)
+      VStack(spacing: 0) {
+        Picker("View", selection: $model.page) {
+          ForEach(Page.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 330).padding(.top, 16)
+        Group {
+          if model.page == .diagnostics {
+            DiagnosticsView(initial: model.current?.target ?? "").id(model.selected)
+          } else if let host = model.current {
+            if model.page == .sessions {
+              SessionsView(host: host, model: model).id(host.id)
+            } else {
+              Detail(host: host, model: model)
+            }
+          } else if !model.ready && model.error == nil {
+            ProgressView("Opening history…")
+          } else if !model.ready {
+            ContentUnavailableView(
+              "Couldn’t open history", systemImage: "externaldrive.badge.exclamationmark",
+              description: Text(model.error ?? ""))
+          } else {
+            ContentUnavailableView {
+              Label("Ping Pong Latency", systemImage: "waveform.path.ecg.rectangle")
+            } description: {
+              Text(
+                model.hosts.isEmpty
+                  ? "Track round-trip time and packet loss for a Mac, router or server."
+                  : "Select a target in the sidebar.")
+            } actions: {
+              Button("Add Target…", action: add).buttonStyle(.borderedProminent)
+            }
           }
-        }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
       }
       .navigationTitle(model.current?.name ?? "Ping Pong Latency")
       .navigationSubtitle(
@@ -132,7 +155,7 @@ struct MainView: View {
       Button("Remove", role: .destructive) { Task { await model.remove(host) } }
       Button("Cancel", role: .cancel) {}
     } message: { _ in
-      Text("All saved readings for this target will be deleted.")
+      Text("All saved readings and sessions for this target will be deleted.")
     }
     .safeAreaInset(edge: .bottom) {
       if model.ready, let error = model.error {

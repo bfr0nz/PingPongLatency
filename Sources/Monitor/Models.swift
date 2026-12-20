@@ -40,7 +40,7 @@ package struct TargetHost: Identifiable, Sendable, Equatable {
   }
 }
 
-package struct Sample: Sendable, Equatable {
+package struct Sample: Sendable, Equatable, Codable {
   package let date: Date
   package let ms: Double?
   package let error: String?
@@ -69,7 +69,27 @@ package final class Pinger: @unchecked Sendable {
   }
 }
 
-package struct Stats: Sendable {
+package struct Stats: Sendable, Codable {
+  package static func bucketSeconds(_ window: Int) -> Double {
+    if window > 720 { return max(3600, ceil(Double(window) / 60 / 480) * 3600) }
+    if window >= 360 { return Double(window) / 6 }
+    return max(1, Double(window * 60) / 480)
+  }
+  private var first: Sample?
+  private var variation = 0.0
+  private var pairs = 0
+  var peak: Sample?
+  var failure: Sample?
+  package var jitter: Double? { pairs > 0 ? variation / Double(pairs) : nil }
+
+  private mutating func bridge(_ next: Sample?) {
+    guard let previous = latest, let next, let a = previous.ms, let b = next.ms,
+      (0...15).contains(next.date.timeIntervalSince(previous.date))
+    else { return }
+    variation += abs(a - b)
+    pairs += 1
+  }
+
   package var count = 0
   package var failed = 0
   private var sum = 0.0
@@ -79,21 +99,36 @@ package struct Stats: Sendable {
   package var loss: Double? { count > 0 ? 100 * Double(failed) / Double(count) : nil }
 
   mutating func add(_ sample: Sample) {
+    bridge(sample)
+    if first == nil { first = sample }
     count += 1
     latest = sample
     if let ms = sample.ms {
       sum += ms
-      maxMS = max(maxMS ?? 0, ms)
+      if ms >= maxMS ?? 0 {
+        peak = sample
+        maxMS = ms
+      }
     } else {
+      failure = sample
       failed += 1
     }
   }
 
   mutating func merge(_ other: Stats) {
+    guard other.count > 0 else { return }
+    bridge(other.first)
+    first = first ?? other.first
+    variation += other.variation
+    pairs += other.pairs
+    failure = other.failure ?? failure
     count += other.count
     failed += other.failed
     sum += other.sum
-    if let peak = other.maxMS { maxMS = max(maxMS ?? 0, peak) }
+    if let value = other.maxMS, value >= maxMS ?? 0 {
+      maxMS = value
+      peak = other.peak
+    }
     latest = other.latest ?? latest
   }
 }
@@ -110,12 +145,27 @@ struct History {
     }
   }
   var minutes = [Minute]()
+  var archive = [(date: Date, stats: Stats)]()
+  static func hour(_ date: Date) -> Date {
+    Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / 3600) * 3600)
+  }
+  mutating func compact(before cutoff: Date) -> [(Date, Stats)] {
+    var added = [(Date, Stats)]()
+    for minute in minutes.prefix(while: { $0.start < cutoff }) {
+      let hour = Self.hour(minute.start)
+      if added.last?.0 != hour { added.append((hour, Stats())) }
+      added[added.count - 1].1.merge(minute.stats)
+    }
+    minutes.removeAll { $0.start < cutoff }
+    archive.append(contentsOf: added)
+    return added
+  }
 
   mutating func append(_ sample: Sample) {
     let start = Date(timeIntervalSince1970: floor(sample.date.timeIntervalSince1970 / 60) * 60)
     if minutes.last?.start != start {
       minutes.append(Minute(start: start))
-      minutes.removeAll { start.timeIntervalSince($0.start) > 13 * 3600 }
+
     }
     minutes[minutes.count - 1].add(sample)
   }
@@ -125,38 +175,71 @@ struct History {
     var stats = Stats()
     var points = [Sample]()
     // Keep the peak and the last failure in each time bucket.
-    let width = max(1, Double(window * 60) / 480)
+    let width = Stats.bucketSeconds(window)
     var bucket = -1
     var peak: Sample?
     var failure: Sample?
     func flush() {
-      if let peak { points.append(peak) }
-      if let failure { points.append(failure) }
+      if let peak, let failure, failure.date < peak.date {
+        points.append(failure)
+        points.append(peak)
+      } else {
+        if let peak { points.append(peak) }
+        if let failure { points.append(failure) }
+      }
       peak = nil
       failure = nil
     }
-    for minute in minutes where minute.start.addingTimeInterval(60) > since && minute.start <= now {
+    func plotSample(_ s: Sample) {
+      let key = Int(
+        (width >= 60 ? s.date.timeIntervalSince1970 : s.date.timeIntervalSince(since)) / width)
+      if key != bucket {
+        flush()
+        bucket = key
+      }
+      if let ms = s.ms {
+        if ms >= peak?.ms ?? -1 { peak = s }
+      } else {
+        failure = s
+      }
+    }
+    func plotSummary(_ summary: Stats) {
+      if let a = summary.peak, let b = summary.failure, b.date < a.date {
+        plotSample(b)
+        plotSample(a)
+      } else {
+        if let a = summary.peak { plotSample(a) }
+        if let b = summary.failure { plotSample(b) }
+      }
+    }
+    if window > 720 {
+      for hour in archive where hour.date >= since && hour.date <= now {
+        stats.merge(hour.stats)
+        if plot { plotSummary(hour.stats) }
+      }
+    }
+    var low = 0
+    var high = minutes.count
+    while low < high {
+      let mid = (low + high) / 2
+      if minutes[mid].start.addingTimeInterval(60) <= since { low = mid + 1 } else { high = mid }
+    }
+    for minute in minutes[low...] where minute.start <= now {
       let complete = minute.start >= since && minute.start.addingTimeInterval(60) <= now
       if complete {
         stats.merge(minute.stats)
         if !plot { continue }
+        if width >= 60 {
+          plotSummary(minute.stats)
+          continue
+        }
       }
       for s in minute.samples where s.date >= since && s.date <= now {
         if !complete { stats.add(s) }
-        if !plot { continue }
-        let key = Int(s.date.timeIntervalSince(since) / width)
-        if key != bucket {
-          flush()
-          bucket = key
-        }
-        if let ms = s.ms {
-          if ms >= peak?.ms ?? -1 { peak = s }
-        } else {
-          failure = s
-        }
+        if plot { plotSample(s) }
       }
     }
     flush()
-    return (stats, points.sorted { $0.date < $1.date })
+    return (stats, points)
   }
 }

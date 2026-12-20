@@ -17,17 +17,38 @@ The script creates an ad hoc signed app and `dist/PingPongLatency-arm64.zip`. Fo
 ## Monitor a connection
 
 - Press **⌘N** to add a hostname, IPv4 or IPv6 address. Try `127.0.0.1` for a local check. Choose an optional label and a 1, 2, 5 or 10 second interval. Use the sliders button to edit the label or interval.
-- Select a target and choose 1, 5 or 15 minutes, or 1, 6 or 12 hours. Hover over the plot to inspect a displayed reading. Orange crosses indicate failed probes.
+- Select a target and choose 1, 5 or 15 minutes, 1, 6, 12 or 24 hours, or 7, 30 or 90 days. Hover over the plot to inspect a displayed reading. Orange crosses indicate failed probes.
 - Pause all targets with the toolbar button. Monitoring resumes on wake unless paused. Quit with **⌘Q**. Removing a target deletes its stored readings.
 - Average and maximum use successful replies only. The loss percentage counts all failed checks, including DNS and socket errors. A host that filters ICMP may still be online. Local devices may require macOS Local Network permission.
 - Failed probes and replies of at least 250 ms go to the macOS unified log under `com.pingpong.latency`. There are no desktop alerts.
+
+## Jitter and sessions
+
+Jitter is the mean absolute difference between consecutive successful round-trip times. Loss and gaps longer than 15 seconds break a pair. A dash means there are no eligible pairs.
+
+Choose **Start Session** on Monitor or Sessions. Each target can record independently. **End Session** saves the final report and leaves normal monitoring running. Sessions shows live and completed reports with elapsed time, probe and failure counts, average and maximum latency, jitter and loss. Reports are summaries, with no separate packet replay. They remain until the target is removed. An unfinished session resumes when the app reopens. Elapsed time includes pauses, sleep and time away from the app. No probes are counted during those gaps.
+
+## Diagnostics
+
+Select a target or enter an address directly on the Diagnostics tab. Only the selected check runs, and only when you press **Run**.
+
+- **Traceroute** runs macOS traceroute or traceroute6 once, with numeric output, one probe per hop, a one-second wait and a 30-hop limit. Bars compare round trips from the Mac. A missing response does not establish downstream loss. Stop terminates the trace.
+- **DNS** times the system resolver, including cache hits. Use a hostname to measure resolution. Numeric addresses can resolve locally.
+- **TCP** measures connection setup after DNS to the first resolved address and chosen port, default 443. The socket closes immediately. The connection deadline is five seconds.
+- **HTTPS** times an ephemeral URLSession HEAD request to the root path through receipt of headers, including connection and TLS setup. Redirects are not followed. HTTP error codes also have a valid response time.
+
+Stopping a DNS or TCP check discards the result while the pending system call finishes. Diagnostics do not contribute to monitoring statistics.
 
 ## Implementation
 
 Each target has an independent schedule and a reusable datagram socket. The resolver picks the first address with a usable route and refreshes it every minute. The one-second echo deadline excludes DNS time. A monotonic clock measures round trips. A random payload and sequence number distinguish replies from stale or unrelated packets.
 
-A single actor owns the SQLite connection and rolling in-memory history. The original version 1 database at `~/Library/Application Support/com.pingpong.latency/latency.sqlite3` is reused. Back it up with the app closed before switching versions. Records older than 13 hours are pruned at startup and about every five minutes during monitoring.
+A single actor owns SQLite and the rolling cache. Version 1.1 upgrades the version 1 database at `~/Library/Application Support/com.pingpong.latency/latency.sqlite3` to schema 2. Back it up with the app closed before upgrading. The previous version cannot open schema 2.
 
-Statistics use all readings in the selected window. Completed minutes have cached summaries. Only the selected graph receives plot data, with the peak and last failure per time bucket retained for long windows. Nearby probe completions share a display refresh.
+The app keeps at least 12 hours of individual readings, then rolls completed hours into summaries in a transaction. The archive covers up to 90 days. Longer windows omit the oldest partial archived hour. Older history that previous versions discarded cannot be recovered. Counts, sums, jitter pairs, peaks and failures survive aggregation.
 
-The tests exercise loopback on IPv4 and IPv6, input validation, loss and latency arithmetic, long-window rendering data, legacy SQLite reads, persistence and deletion. Run `swift test` on Apple silicon. The GitHub Actions workflow also builds and archives the app.
+The sample insert statement is reused. Graphs use cached minute and hour summaries at longer ranges and retain peaks and failure markers per plot bucket. The app skips plot preparation outside Monitor and skips dashboard refreshes when macOS reports the app fully obscured. Monitoring continues while hidden.
+
+## Tests
+
+Run `swift test -c release` for local coverage, including IPv4 and IPv6 loopback traces, local TCP and resolver checks, session recovery, archive retention and the legacy database upgrade. Run `CHECK_HTTPS=1 swift test -c release` to include a live HTTPS request to example.com. The snapshotCost test times 200 chart-data preparations on 43,200 synthetic readings. It excludes UI rendering. GitHub Actions also builds and archives the app.

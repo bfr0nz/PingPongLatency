@@ -30,8 +30,9 @@ struct DiagnosticsView: View {
           Button("localhost") { session.target = "localhost" }.buttonStyle(.link)
         }
       }
-      Text(session.check.explanation).font(.callout).foregroundStyle(.secondary).fixedSize(
-        horizontal: false, vertical: true)
+      // A vertically fixed paragraph can demand a full line per character
+      // when NavigationSplitView measures its minimum width.
+      Text(session.check.explanation).font(.callout).foregroundStyle(.secondary)
       Divider()
       if !session.failure.isEmpty { Text(session.failure).foregroundStyle(.orange) }
       if let timing = session.timing {

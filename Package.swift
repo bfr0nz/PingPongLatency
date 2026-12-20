@@ -13,5 +13,6 @@ let package = Package(
     .target(name: "Monitor", dependencies: ["Echo"]),
     .executableTarget(name: "Latency", dependencies: ["Monitor"]),
     .testTarget(name: "MonitorTests", dependencies: ["Monitor"]),
+    .testTarget(name: "LatencyTests", dependencies: ["Latency", "Monitor"]),
   ]
 )

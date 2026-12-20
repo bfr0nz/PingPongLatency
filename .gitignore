@@ -1,8 +1,5 @@
-node_modules
-dist
-src-tauri/target
-src-tauri/gen
-*.log
-*.db
-*.db-shm
-*.db-wal
+.build/
+.swiftpm/
+dist/
+*.sqlite3*
+.DS_Store

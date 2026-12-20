@@ -1,51 +1,17 @@
-name: CI
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
+name: Apple silicon
+on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
-  frontend:
-    name: Frontend
-    runs-on: windows-latest
+  test-and-package:
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
+      - run: test "$(uname -m)" = arm64
+      - run: swift test
+      - run: Scripts/build.sh
+      - uses: actions/upload-artifact@v4
         with:
-          node-version: 22
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-
-  rust:
-    name: Rust
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-      - run: cargo test --manifest-path src-tauri/Cargo.toml
-
-  tauri-windows:
-    name: Tauri Windows Build
-    runs-on: windows-latest
-    needs: [frontend, rust]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm tauri:build
+          name: PingPongLatency-arm64
+          path: dist/PingPongLatency-arm64.zip
+          if-no-files-found: error

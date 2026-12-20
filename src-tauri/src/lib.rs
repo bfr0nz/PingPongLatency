@@ -1,17 +1,20 @@
+#[cfg(not(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc")))]
+compile_error!("Build for x86_64-pc-windows-msvc (Intel or AMD Windows x64).");
+
 mod commands;
 mod db;
 mod models;
 mod ping;
 mod scheduler;
 
+use std::sync::mpsc::Sender;
 use std::{path::PathBuf, sync::Arc};
 use tauri::Manager;
-use tokio::sync::Mutex;
 
 #[derive(Clone)]
 pub struct AppState {
     pub db_path: Arc<PathBuf>,
-    pub scheduler: Arc<Mutex<()>>,
+    pub scheduler: Sender<scheduler::Message>,
 }
 
 pub fn run() {
@@ -28,12 +31,11 @@ pub fn run() {
             db::initialize_database(&db_path)?;
 
             let state = AppState {
-                db_path: Arc::new(db_path),
-                scheduler: Arc::new(Mutex::new(())),
+                db_path: Arc::new(db_path.clone()),
+                scheduler: scheduler::start(app.handle().clone(), db::open_connection(&db_path)?)?,
             };
 
-            app.manage(state.clone());
-            scheduler::start(app.handle().clone(), state);
+            app.manage(state);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

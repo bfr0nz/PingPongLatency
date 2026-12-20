@@ -3,7 +3,7 @@ use chrono::{Duration, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::path::Path;
 
-const CURRENT_SCHEMA_VERSION: i64 = 1;
+const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 pub fn initialize_database(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut conn = Connection::open(path)?;
@@ -78,29 +78,6 @@ pub fn get_enabled_hosts(conn: &Connection) -> Result<Vec<Host>, String> {
         .map_err(|err| err.to_string())
 }
 
-pub fn get_due_hosts(conn: &Connection) -> Result<Vec<Host>, String> {
-    let now = Utc::now().to_rfc3339();
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, target, label, interval_seconds, enabled, created_at
-             FROM hosts
-             WHERE enabled = 1
-             AND (
-                last_checked_at IS NULL
-                OR datetime(last_checked_at) <= datetime(?1, '-' || interval_seconds || ' seconds')
-             )
-             ORDER BY last_checked_at ASC NULLS FIRST",
-        )
-        .map_err(|err| err.to_string())?;
-
-    let rows = stmt
-        .query_map(params![now], row_to_host)
-        .map_err(|err| err.to_string())?;
-
-    rows.collect::<Result<Vec<_>, _>>()
-        .map_err(|err| err.to_string())
-}
-
 pub fn get_history(
     conn: &Connection,
     host_id: i64,
@@ -124,10 +101,7 @@ pub fn get_history(
         .map_err(|err| err.to_string())
 }
 
-pub fn summarize_hosts(
-    conn: &Connection,
-    window_minutes: i64,
-) -> Result<Vec<HostSummary>, String> {
+pub fn summarize_hosts(conn: &Connection, window_minutes: i64) -> Result<Vec<HostSummary>, String> {
     get_enabled_hosts(conn)?
         .into_iter()
         .map(|host| summarize_host(conn, host, window_minutes))
@@ -138,23 +112,27 @@ pub fn insert_ping_result(
     conn: &Connection,
     host: &Host,
     sample: &PingSample,
-) -> Result<PingResult, String> {
-    let checked_at = Utc::now().to_rfc3339();
-    conn.execute(
-        "INSERT INTO ping_results (host_id, target, checked_at, latency_ms, success, error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
+    checked_at: String,
+) -> Result<Option<PingResult>, String> {
+    let mut statement = conn
+        .prepare_cached(
+            "INSERT INTO ping_results (host_id,target,checked_at,latency_ms,success,error)
+       SELECT id,target,?2,?3,?4,?5 FROM hosts WHERE id=?1 AND enabled=1",
+        )
+        .map_err(|e| e.to_string())?;
+    let inserted = statement
+        .execute(params![
             host.id,
-            host.target,
             checked_at,
             sample.latency_ms,
             sample.success,
             sample.error
-        ],
-    )
-    .map_err(|err| err.to_string())?;
-
-    Ok(PingResult {
+        ])
+        .map_err(|e| e.to_string())?;
+    if inserted == 0 {
+        return Ok(None);
+    }
+    Ok(Some(PingResult {
         id: conn.last_insert_rowid(),
         host_id: host.id,
         target: host.target.clone(),
@@ -162,16 +140,7 @@ pub fn insert_ping_result(
         latency_ms: sample.latency_ms,
         success: sample.success,
         error: sample.error.clone(),
-    })
-}
-
-pub fn mark_host_checked(conn: &Connection, host_id: i64) -> Result<(), String> {
-    conn.execute(
-        "UPDATE hosts SET last_checked_at = ?1 WHERE id = ?2",
-        params![Utc::now().to_rfc3339(), host_id],
-    )
-    .map_err(|err| err.to_string())?;
-    Ok(())
+    }))
 }
 
 pub fn prune_history(conn: &Connection) -> Result<(), String> {
@@ -224,6 +193,11 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
         transaction.commit()?;
     }
 
+    if current_version < 2 {
+        let tx = conn.transaction()?;
+        tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_ping_results_time ON ping_results(checked_at); PRAGMA user_version=2;")?;
+        tx.commit()?;
+    }
     Ok(())
 }
 
@@ -238,7 +212,11 @@ fn get_host_by_id(conn: &Connection, id: i64) -> Result<Host, String> {
     .map_err(|err| err.to_string())
 }
 
-fn summarize_host(conn: &Connection, host: Host, window_minutes: i64) -> Result<HostSummary, String> {
+fn summarize_host(
+    conn: &Connection,
+    host: Host,
+    window_minutes: i64,
+) -> Result<HostSummary, String> {
     let since = since_for_window(window_minutes);
     let latest = conn
         .query_row(
@@ -309,4 +287,33 @@ fn row_to_ping_result(row: &rusqlite::Row<'_>) -> rusqlite::Result<PingResult> {
         success: row.get::<_, i64>(5)? == 1,
         error: row.get(6)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migrate_and_record() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate(&mut conn).unwrap();
+        let h = add_host(&conn, "localhost".into(), None, 1).unwrap();
+        conn.execute_batch("DROP INDEX idx_ping_results_time; PRAGMA user_version=1;")
+            .unwrap();
+        migrate(&mut conn).unwrap();
+        let sample = PingSample {
+            success: true,
+            latency_ms: Some(0.),
+            error: None,
+        };
+        let insert = || insert_ping_result(&conn, &h, &sample, Utc::now().to_rfc3339()).unwrap();
+        assert!(insert().is_some());
+        assert_eq!(
+            summarize_hosts(&conn, 1).unwrap()[0].avg_latency_ms,
+            Some(0.)
+        );
+        assert_eq!(get_history(&conn, h.id, 1).unwrap().len(), 1);
+        delete_host(&conn, h.id).unwrap();
+        assert!(insert().is_none());
+        assert!(get_history(&conn, h.id, 1).unwrap().is_empty());
+    }
 }

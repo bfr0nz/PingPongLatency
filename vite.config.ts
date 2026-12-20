@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [react()],
   clearScreen: false,
   build: {
+    outDir: "dist-windows",
     chunkSizeWarningLimit: 650,
     rollupOptions: {
       output: {

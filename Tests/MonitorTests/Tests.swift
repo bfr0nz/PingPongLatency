@@ -226,3 +226,36 @@ func liveHTTPS() async throws {
   #expect(result.detail.hasPrefix("HTTP "))
   #expect(result.ms > 0)
 }
+
+@Test @MainActor func diagnosticControls() async throws {
+  let session = DiagnosticSession()
+  session.run()
+  #expect(!session.failure.isEmpty)
+  #expect(session.running == nil)
+  session.target = " https://localhost/path?q=1 "
+  session.check = .dns
+  session.run()
+  await session.running?.value
+  #expect(session.timing != nil)
+  #expect(session.status.contains("localhost"))
+  session.check = .tcp
+  session.port = "0"
+  session.run()
+  await session.running?.value
+  #expect(session.failure.contains("port"))
+  #expect(session.timing == nil)
+  session.select("127.0.0.1")
+  session.check = .trace
+  session.run()
+  session.stop()
+  #expect(session.running == nil)
+  session.run()
+  await session.running?.value
+  #expect(session.status == "Reached 127.0.0.1")
+  #expect(session.hops.count == 1)
+  session.select(nil)
+  #expect(session.hops.isEmpty)
+  #expect(session.empty)
+  #expect(try Diagnostics.hostname("https://[::1]/") == "::1")
+  #expect(throws: Problem.self) { try Diagnostics.hostname("https://me:secret@example.com") }
+}

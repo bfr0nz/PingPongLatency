@@ -41,6 +41,21 @@ private func blocking<T: Sendable>(_ work: @escaping @Sendable () throws -> T) a
 }
 
 package enum Diagnostics {
+  static func hostname(_ raw: String) throws -> String {
+    let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !value.isEmpty else {
+      throw Problem("Enter a hostname or IP address above to run a check.")
+    }
+    if value.contains("://") {
+      guard let url = URLComponents(string: value),
+        ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        url.user == nil, url.password == nil, let host = url.host
+      else { throw Problem("Enter a hostname or a web address without sign-in details.") }
+      return try TargetHost.normalize(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]")))
+    }
+    return try TargetHost.normalize(value)
+  }
+
   private static func resolve<T>(
     _ raw: String, port: UInt16, use: (UnsafeMutablePointer<addrinfo>, Double) throws -> T
   ) throws -> T {

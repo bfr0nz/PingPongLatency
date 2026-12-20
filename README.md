@@ -30,7 +30,7 @@ Choose **Start Session** on Monitor or Sessions. Each target can record independ
 
 ## Diagnostics
 
-Select a target or enter an address directly on the Diagnostics tab. Only the selected check runs, and only when you press **Run**.
+Select a target or enter an address directly on the Diagnostics tab. Press Return or Run. Pasted HTTP and HTTPS URLs supply only the hostname. Path and port are ignored. Use the TCP port field to choose a port. The check and results persist when switching tabs. Changing the selected target cancels the current check. Only the selected check runs, and only when you press **Run**.
 
 - **Traceroute** runs macOS traceroute or traceroute6 once, with numeric output, one probe per hop, a one-second wait and a 30-hop limit. Bars compare round trips from the Mac. A missing response does not establish downstream loss. Stop terminates the trace.
 - **DNS** times the system resolver, including cache hits. Use a hostname to measure resolution. Numeric addresses can resolve locally.

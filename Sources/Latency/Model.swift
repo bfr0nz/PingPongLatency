@@ -12,7 +12,13 @@ final class Model {
   var page = Page.monitor { didSet { refresh() } }
   var visible = true { didSet { refresh() } }
   var hosts = [TargetHost]()
-  var selected: Int? { didSet { refresh() } }
+  let diagnostics = DiagnosticSession()
+  var selected: Int? {
+    didSet {
+      if oldValue != selected { diagnostics.select(current?.target) }
+      refresh()
+    }
+  }
   var window = 15 { didSet { refresh() } }
   var data = Dashboard()
   var error: String?

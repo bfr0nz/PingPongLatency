@@ -90,7 +90,7 @@ struct MainView: View {
         }.labelsHidden().pickerStyle(.segmented).frame(width: 330).padding(.top, 16)
         Group {
           if model.page == .diagnostics {
-            DiagnosticsView(initial: model.current?.target ?? "").id(model.selected)
+            DiagnosticsView(session: model.diagnostics)
           } else if let host = model.current {
             if model.page == .sessions {
               SessionsView(host: host, model: model).id(host.id)
